@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "Raj Aluminiums",
+    "slug": "raj",
+    "version": "1.0.0",
+    "sdkVersion": "54.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon-perfect.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "crewvia-ra",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0F172A"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.crewvia.ra"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon-perfect.png",
+        "backgroundColor": "#0F172A"
+      },
+      "package": "com.crewvia.ra"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "@react-native-community/datetimepicker"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "b8c4a3f9-df2b-4c4c-869f-db5a533fc936"
+      }
+    }
+  }
+}
