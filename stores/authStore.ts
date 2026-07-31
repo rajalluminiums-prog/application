@@ -5,7 +5,7 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../services/api';
-import type { UserRole } from '@crewvia/shared';
+export type UserRole = 'owner' | 'manager' | 'worker';
 
 interface AuthUser {
   id: string;
