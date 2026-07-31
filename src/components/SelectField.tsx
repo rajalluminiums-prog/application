@@ -5,15 +5,16 @@ import * as Haptics from 'expo-haptics';
 import { theme } from '../theme';
 
 interface SelectFieldProps {
-  label: string;
+  label?: string;
   value: string;
   options: { label: string; value: string }[];
   onSelect: (value: string) => void;
   placeholder?: string;
   displayFormatter?: (label: string, value: string) => string;
+  containerStyle?: any;
 }
 
-export default function SelectField({ label, value, options, onSelect, placeholder = 'Select an option', displayFormatter }: SelectFieldProps) {
+export default function SelectField({ label, value, options, onSelect, placeholder = 'Select an option', displayFormatter, containerStyle }: SelectFieldProps) {
   const [modalVisible, setModalVisible] = useState(false);
 
   const selectedOption = options.find(o => o.value === value);
@@ -25,8 +26,8 @@ export default function SelectField({ label, value, options, onSelect, placehold
   };
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.label}>{label}</Text>
+    <View style={[styles.container, containerStyle]}>
+      {!!label && <Text style={styles.label}>{label}</Text>}
       <TouchableOpacity 
         style={styles.field} 
         onPress={() => {

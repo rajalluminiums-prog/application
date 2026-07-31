@@ -5,10 +5,12 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { theme } from '../theme';
 import { useAttachments, useUploadAttachment } from '../hooks/useAttachments';
+import { useServiceItemGallery, GalleryItem } from '../hooks/useGallery';
 
 export default function ServiceItemCard({ item, workStatus, workId }: any) {
   const { data: attachments, isLoading } = useAttachments(workId, item._id);
   const uploadAttachment = useUploadAttachment(workId, item._id);
+  const { data: galleryItems, isLoading: isGalleryLoading } = useServiceItemGallery(item._id);
   const [viewerVisible, setViewerVisible] = React.useState(false);
   const [viewerImageUrl, setViewerImageUrl] = React.useState('');
 
@@ -86,6 +88,25 @@ export default function ServiceItemCard({ item, workStatus, workId }: any) {
                 </TouchableOpacity>
               ))
             ) : null}
+          </ScrollView>
+        </View>
+      )}
+
+      {galleryItems && galleryItems.length > 0 && (
+        <View style={styles.attachmentsSection}>
+          <View style={styles.attachmentsHeader}>
+             <Text style={styles.attachmentsTitle}>Linked Gallery Projects</Text>
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.attachmentsList}>
+            {galleryItems.map((gItem: GalleryItem) => (
+              <TouchableOpacity 
+                key={gItem._id} 
+                style={styles.thumbnailContainer}
+                onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setViewerImageUrl(gItem.imageUrl); setViewerVisible(true); }}
+              >
+                <Image source={{ uri: gItem.imageUrl }} style={styles.thumbnail} />
+              </TouchableOpacity>
+            ))}
           </ScrollView>
         </View>
       )}

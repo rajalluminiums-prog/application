@@ -168,9 +168,11 @@ export const useCalculatePrice = () => {
   
   return useMutation({
     mutationFn: async (payload: { category: string; attributes: Record<string, string>; dimensions: { widthFeet: number; widthInches: number; heightFeet: number; heightInches: number } }) => {
-      const response = await api.post<{ success: boolean; calculatedPrice?: number, data?: any }>('/api/rates/calculate', payload, getHeaders(token));
-      if (!response.data.success || !response.data.data) return 0;
-      return response.data.data.estimatedTotal || 0;
+      const response = await api.post<{ success: boolean; data?: { areaSqFt: number; pricePerSqFt: number; estimatedTotal: number; pricingType: string } }>('/api/rates/calculate', payload, getHeaders(token));
+      if (!response.data.success || !response.data.data) {
+        return { estimatedTotal: 0, pricePerSqFt: 0, areaSqFt: 0, pricingType: 'Per SqFt' };
+      }
+      return response.data.data;
     },
   });
 };

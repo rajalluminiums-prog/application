@@ -1,15 +1,19 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Alert, Platform, SafeAreaView } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Alert, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { theme } from '../theme';
-import Header from '../components/Header';
 import { useCreateWork, useCalculatePrice, useWork, useUpdateWork } from '../hooks/useWorks';
 import { useCustomers } from '../hooks/useCustomers';
-import { ServiceCategory, SERVICE_CATEGORIES, SizeEntry } from '../types/crm';
+import { ServiceCategory } from '../types/crm';
+import { SERVICE_CATEGORIES } from '../constants';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 
 import SelectField from '../components/SelectField';
+import { AppButton, AppTextInput, AppCard } from '../components/ui';
+import ScreenContainer from '../components/layout/ScreenContainer';
+import { formatCurrency } from '../utils/formatters';
+import Dialog from '../services/DialogService';
 
 export default function WorkBuilderScreen({ route, navigation }: any) {
   const { customerId: initialCustomerId, workId } = route.params || {};
@@ -49,7 +53,6 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
   const [discountValue, setDiscountValue] = useState('0');
   const [manualTotal, setManualTotal] = useState('');
   const [advance, setAdvance] = useState('0');
-  const [paymentMethod, setPaymentMethod] = useState('cash');
 
   // --- Items State ---
   const [draftItems, setDraftItems] = useState<any[]>([]);
@@ -85,7 +88,8 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
   const [activeSizes, setActiveSizes] = useState<any[]>([{ 
     id: Date.now().toString(),
     widthFeet: '', widthInches: '', heightFeet: '', heightInches: '', qty: 1, 
-    calculatedPrice: 0, manualPrice: '', lineTotal: 0
+    calculatedPrice: 0, manualPrice: '', lineTotal: 0,
+    ratePerSqFt: 0, manualRatePerSqFt: '', areaSqFt: 0, pricingType: 'Per SqFt'
   }]);
 
   // Handle category change -> reset config
@@ -124,23 +128,56 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
         const hI = parseInt(size.heightInches) || 0;
 
         if (wF > 0 && hF > 0) {
+          // Only fetch if we haven't fetched for these exact dimensions yet (optional optimization)
           try {
-            const price = await calculatePriceMutation.mutateAsync({
+            const data = await calculatePriceMutation.mutateAsync({
               category: activeCategory,
               attributes: activeConfig,
               dimensions: { widthFeet: wF, widthInches: wI, heightFeet: hF, heightInches: hI }
             });
-            const effectivePrice = size.manualPrice ? parseFloat(size.manualPrice) : price;
-            return { ...size, calculatedPrice: price, lineTotal: effectivePrice * size.qty };
+            
+            const effectiveRate = size.manualRatePerSqFt !== undefined && size.manualRatePerSqFt !== '' ? parseFloat(size.manualRatePerSqFt) : (data.pricePerSqFt || 0);
+            
+            let effectivePrice = data.estimatedTotal || 0;
+            if (data.pricingType === 'Per SqFt' && size.manualRatePerSqFt !== undefined && size.manualRatePerSqFt !== '') {
+               effectivePrice = Math.round(effectiveRate * (data.areaSqFt || 0) * 100) / 100;
+            }
+            if (size.manualPrice !== undefined && size.manualPrice !== '') {
+               effectivePrice = parseFloat(size.manualPrice);
+            }
+            
+            return { 
+              ...size, 
+              calculatedPrice: data.estimatedTotal || 0, 
+              ratePerSqFt: data.pricePerSqFt || 0,
+              areaSqFt: data.areaSqFt || 0,
+              pricingType: data.pricingType || 'Per SqFt',
+              lineTotal: effectivePrice * size.qty 
+            };
           } catch (e) {
             return size; // silently fail pricing
           }
         }
-        return size;
+        
+        // Recalculate line total if manual values exist but no dimensions
+        let fallbackPrice = size.calculatedPrice;
+        const eRate = size.manualRatePerSqFt !== undefined && size.manualRatePerSqFt !== '' ? parseFloat(size.manualRatePerSqFt) : size.ratePerSqFt;
+        if (size.pricingType === 'Per SqFt' && size.manualRatePerSqFt !== undefined && size.manualRatePerSqFt !== '') {
+           fallbackPrice = Math.round(eRate * (size.areaSqFt || 0) * 100) / 100;
+        }
+        if (size.manualPrice !== undefined && size.manualPrice !== '') {
+           fallbackPrice = parseFloat(size.manualPrice);
+        }
+        return { ...size, lineTotal: fallbackPrice * size.qty };
       }));
       
       // Check if actually changed to avoid infinite loop
-      const changed = updatedSizes.some((s, i) => s.calculatedPrice !== activeSizes[i].calculatedPrice || s.lineTotal !== activeSizes[i].lineTotal);
+      const changed = updatedSizes.some((s, i) => 
+        s.calculatedPrice !== activeSizes[i].calculatedPrice || 
+        s.lineTotal !== activeSizes[i].lineTotal ||
+        s.ratePerSqFt !== activeSizes[i].ratePerSqFt ||
+        s.areaSqFt !== activeSizes[i].areaSqFt
+      );
       if (changed) {
         setActiveSizes(updatedSizes);
       }
@@ -153,7 +190,8 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
     setActiveSizes([...activeSizes, { 
       id: Date.now().toString(),
       widthFeet: '', widthInches: '', heightFeet: '', heightInches: '', qty: 1, 
-      calculatedPrice: 0, manualPrice: '', lineTotal: 0
+      calculatedPrice: 0, manualPrice: '', lineTotal: 0,
+      ratePerSqFt: 0, manualRatePerSqFt: '', areaSqFt: 0, pricingType: 'Per SqFt'
     }]);
   };
 
@@ -167,7 +205,7 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
 
   const addItemToDraft = () => {
     if (activeSizes.some(s => !s.widthFeet || !s.heightFeet)) {
-      Alert.alert('Validation', 'Please fill width and height for all sizes');
+      Dialog.alert('Validation', 'Please fill width and height for all sizes');
       return;
     }
     
@@ -176,17 +214,31 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
       _id: Date.now().toString(), // temporary ID
       serviceCategory: activeCategory,
       configuration: activeConfig,
-      sizeEntries: activeSizes.map(s => ({
-        widthFeet: parseInt(s.widthFeet) || 0,
-        widthInches: parseInt(s.widthInches) || 0,
-        heightFeet: parseInt(s.heightFeet) || 0,
-        heightInches: parseInt(s.heightInches) || 0,
-        calculatedPrice: s.calculatedPrice,
-        manualPrice: s.manualPrice ? parseFloat(s.manualPrice) : undefined,
-        effectivePrice: s.manualPrice ? parseFloat(s.manualPrice) : s.calculatedPrice,
-        quantity: s.qty,
-        lineTotal: s.lineTotal
-      })),
+      sizeEntries: activeSizes.map(s => {
+        const eRate = s.manualRatePerSqFt !== undefined && s.manualRatePerSqFt !== '' ? parseFloat(s.manualRatePerSqFt) : s.ratePerSqFt;
+        let effectivePrice = s.calculatedPrice;
+        if (s.pricingType === 'Per SqFt' && s.manualRatePerSqFt !== undefined && s.manualRatePerSqFt !== '') {
+           effectivePrice = Math.round(eRate * s.areaSqFt * 100) / 100;
+        }
+        if (s.manualPrice !== undefined && s.manualPrice !== '') {
+           effectivePrice = parseFloat(s.manualPrice);
+        }
+
+        return {
+          widthFeet: parseInt(s.widthFeet) || 0,
+          widthInches: parseInt(s.widthInches) || 0,
+          heightFeet: parseInt(s.heightFeet) || 0,
+          heightInches: parseInt(s.heightInches) || 0,
+          areaSqFt: s.areaSqFt,
+          ratePerSqFt: s.ratePerSqFt,
+          pricingType: s.pricingType,
+          calculatedPrice: s.calculatedPrice,
+          manualPrice: s.manualPrice !== undefined && s.manualPrice !== '' ? parseFloat(s.manualPrice) : undefined,
+          effectivePrice: effectivePrice,
+          quantity: s.qty,
+          lineTotal: effectivePrice * s.qty
+        };
+      }),
       totalCalculatedPrice: activeItemTotal,
       effectiveTotalPrice: activeItemTotal
     };
@@ -196,7 +248,8 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
     setActiveSizes([{ 
       id: Date.now().toString(),
       widthFeet: '', widthInches: '', heightFeet: '', heightInches: '', qty: 1, 
-      calculatedPrice: 0, manualPrice: '', lineTotal: 0
+      calculatedPrice: 0, manualPrice: '', lineTotal: 0,
+      ratePerSqFt: 0, manualRatePerSqFt: '', areaSqFt: 0, pricingType: 'Per SqFt'
     }]);
   };
 
@@ -216,19 +269,19 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
 
   const handleSave = async (status: 'draft' | 'in_progress') => {
     if (!selectedCustomerId) {
-      Alert.alert('Validation', 'Please select a customer');
+      Dialog.alert('Validation', 'Please select a customer');
       return;
     }
     if (!title) {
-      Alert.alert('Validation', 'Work title is required');
+      Dialog.alert('Validation', 'Work title is required');
       return;
     }
     if (draftItems.length === 0) {
-      Alert.alert('Validation', 'Add at least one service item');
+      Dialog.alert('Validation', 'Add at least one service item');
       return;
     }
     if (status === 'in_progress' && adv <= 0) {
-      Alert.alert('Validation', 'Advance payment required to Start work');
+      Dialog.alert('Validation', 'Advance payment required to Start work');
       return;
     }
 
@@ -267,18 +320,17 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
       navigation.goBack();
     } catch (error) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('Error', 'Failed to save work');
+      Dialog.alert('Error', 'Failed to save work');
     }
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <Header 
-        title={workId ? 'Edit Work' : 'New Work'} 
-        showBack={true} 
-      />
-
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+    <ScreenContainer 
+      title={workId ? 'Edit Work' : 'New Work'} 
+      showBack={true}
+      scrollable
+    >
+      <View style={styles.scrollContent}>
         
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Work Info</Text>
@@ -294,8 +346,12 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
           )}
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Work Title *</Text>
-            <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="e.g. Living Room Windows" />
+            <AppTextInput 
+              label="Work Title *" 
+              value={title} 
+              onChangeText={setTitle} 
+              placeholder="e.g. Living Room Windows" 
+            />
           </View>
           <View style={styles.row}>
             <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
@@ -332,8 +388,14 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
             </View>
           </View>
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Notes</Text>
-            <TextInput style={[styles.input, { height: 80, textAlignVertical: 'top' }]} value={notes} onChangeText={setNotes} multiline placeholder="Additional details..." />
+            <AppTextInput 
+              label="Notes"
+              value={notes} 
+              onChangeText={setNotes} 
+              multiline 
+              placeholder="Additional details..."  
+              style={{ height: 80, textAlignVertical: 'top' }}
+            />
           </View>
         </View>
 
@@ -341,7 +403,7 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Build Service Items</Text>
           
-          <View style={styles.builderCard}>
+          <AppCard elevation={2} padding="lg">
             <View style={{ marginBottom: 16 }}>
               <SelectField 
                 label="Service Category" 
@@ -379,65 +441,96 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
             <View style={styles.sizesArea}>
               <Text style={styles.sizesHeader}>Dimensions & Qty</Text>
               {activeSizes.map((size, index) => (
-                <View key={size.id} style={styles.sizeRow}>
-                  <View style={styles.dimInputs}>
+                <View key={size.id} style={styles.sizeCard}>
+                  {activeSizes.length > 1 && (
+                    <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); removeSizeRow(size.id) }} style={styles.removeSizeBtnAbsolute}>
+                      <Ionicons name="close-circle" size={24} color={theme.colors.error} />
+                    </TouchableOpacity>
+                  )}
+                  
+                  {/* Row 1: Dimensions */}
+                  <View style={styles.sizeCardRow}>
                     <View style={styles.dimBox}>
-                      <Text style={styles.dimLabel}>W (ft in)</Text>
+                      <Text style={styles.dimLabel}>Width (ft in)</Text>
                       <View style={{flexDirection:'row'}}>
-                        <TextInput style={styles.dimInput} keyboardType="numeric" value={size.widthFeet} onChangeText={v => handleSizeChange(size.id, 'widthFeet', v)} />
-                        <TextInput style={styles.dimInput} keyboardType="numeric" value={size.widthInches} onChangeText={v => handleSizeChange(size.id, 'widthInches', v)} />
+                        <AppTextInput containerStyle={{ marginBottom: 0 }} style={[styles.dimInput, { flex: 1 }]} keyboardType="numeric" placeholder="ft" value={size.widthFeet} onChangeText={v => handleSizeChange(size.id, 'widthFeet', v)} />
+                        <AppTextInput containerStyle={{ marginBottom: 0 }} style={[styles.dimInput, { flex: 1, marginRight: 0 }]} keyboardType="numeric" placeholder="in" value={size.widthInches} onChangeText={v => handleSizeChange(size.id, 'widthInches', v)} />
                       </View>
                     </View>
-                    <Text style={styles.dimX}>×</Text>
+                    <View style={{ justifyContent: 'center', paddingHorizontal: 8, paddingTop: 16 }}>
+                      <Text style={styles.dimX}>×</Text>
+                    </View>
                     <View style={styles.dimBox}>
-                      <Text style={styles.dimLabel}>H (ft in)</Text>
+                      <Text style={styles.dimLabel}>Height (ft in)</Text>
                       <View style={{flexDirection:'row'}}>
-                        <TextInput style={styles.dimInput} keyboardType="numeric" value={size.heightFeet} onChangeText={v => handleSizeChange(size.id, 'heightFeet', v)} />
-                        <TextInput style={styles.dimInput} keyboardType="numeric" value={size.heightInches} onChangeText={v => handleSizeChange(size.id, 'heightInches', v)} />
+                        <AppTextInput containerStyle={{ marginBottom: 0 }} style={[styles.dimInput, { flex: 1 }]} keyboardType="numeric" placeholder="ft" value={size.heightFeet} onChangeText={v => handleSizeChange(size.id, 'heightFeet', v)} />
+                        <AppTextInput containerStyle={{ marginBottom: 0 }} style={[styles.dimInput, { flex: 1, marginRight: 0 }]} keyboardType="numeric" placeholder="in" value={size.heightInches} onChangeText={v => handleSizeChange(size.id, 'heightInches', v)} />
                       </View>
                     </View>
                   </View>
 
-                  <View style={styles.priceQtyCol}>
-                    <View style={{flexDirection: 'row', alignItems: 'center', marginBottom: 4}}>
-                      <Text style={styles.priceLabel}>₹</Text>
-                      <TextInput 
-                        style={[styles.priceOverrideInput, !size.manualPrice && size.calculatedPrice > 0 && { color: theme.colors.primary, fontWeight: '700' }]} 
+                  {/* Row 2: Rate and Area */}
+                  <View style={styles.sizeCardRow}>
+                    <View style={{ flex: 1, marginRight: 8 }}>
+                      <Text style={styles.dimLabel}>{size.pricingType === 'Per SqFt' ? 'Rate / SqFt (₹)' : 'Fixed Rate (₹)'}</Text>
+                      <AppTextInput 
+                        containerStyle={{ marginBottom: 0 }}
+                        style={!size.manualRatePerSqFt && size.ratePerSqFt > 0 ? { color: theme.colors.primary, fontWeight: '700' } : {}} 
                         keyboardType="numeric" 
-                        placeholder="0" 
+                        placeholder={size.ratePerSqFt > 0 ? String(size.ratePerSqFt) : "0"} 
+                        value={size.manualRatePerSqFt !== undefined && size.manualRatePerSqFt !== '' ? size.manualRatePerSqFt : (size.ratePerSqFt > 0 ? String(size.ratePerSqFt) : '')} 
+                        onChangeText={v => handleSizeChange(size.id, 'manualRatePerSqFt', v)} 
+                      />
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 8 }}>
+                      <Text style={styles.dimLabel}>Area (SqFt)</Text>
+                      <AppTextInput 
+                        containerStyle={{ marginBottom: 0 }}
+                        style={{ backgroundColor: theme.colors.surface, color: theme.colors.text }} 
+                        editable={false}
+                        value={size.areaSqFt > 0 ? String(size.areaSqFt) : '--'} 
+                      />
+                    </View>
+                  </View>
+
+                  {/* Row 3: Item Total & Qty */}
+                  <View style={[styles.sizeCardRow, { marginBottom: 0 }]}>
+                    <View style={{ flex: 1, marginRight: 8 }}>
+                      <Text style={styles.dimLabel}>Unit Total (₹)</Text>
+                      <AppTextInput 
+                        containerStyle={{ marginBottom: 0 }}
+                        style={!size.manualPrice && size.calculatedPrice > 0 ? { color: theme.colors.primary, fontWeight: '700' } : {}} 
+                        keyboardType="numeric" 
+                        placeholder={size.calculatedPrice > 0 ? String(size.calculatedPrice) : "0"} 
                         value={size.manualPrice !== undefined && size.manualPrice !== '' ? size.manualPrice : (size.calculatedPrice > 0 ? String(size.calculatedPrice) : '')} 
                         onChangeText={v => handleSizeChange(size.id, 'manualPrice', v)} 
                       />
                     </View>
-                    <View style={styles.qtyStepper}>
-                      <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSizeChange(size.id, 'qty', String(Math.max(1, Number(size.qty) - 1))) }} style={styles.qtyBtn}><Text>-</Text></TouchableOpacity>
-                      <Text style={styles.qtyText}>{size.qty}</Text>
-                      <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSizeChange(size.id, 'qty', String(Number(size.qty) + 1)) }} style={styles.qtyBtn}><Text>+</Text></TouchableOpacity>
+                    <View style={{ flex: 1, marginLeft: 8 }}>
+                      <Text style={styles.dimLabel}>Quantity</Text>
+                      <View style={styles.qtyStepper}>
+                        <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSizeChange(size.id, 'qty', String(Math.max(1, Number(size.qty) - 1))) }} style={styles.qtyBtn}><Text style={styles.qtyBtnText}>-</Text></TouchableOpacity>
+                        <Text style={styles.qtyText}>{size.qty}</Text>
+                        <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSizeChange(size.id, 'qty', String(Number(size.qty) + 1)) }} style={styles.qtyBtn}><Text style={styles.qtyBtnText}>+</Text></TouchableOpacity>
+                      </View>
                     </View>
                   </View>
-
-                  {activeSizes.length > 1 && (
-                    <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  removeSizeRow(size.id) }} style={styles.removeSizeBtn}>
-                      <Ionicons name="close" size={20} color={theme.colors.error} />
-                    </TouchableOpacity>
-                  )}
                 </View>
               ))}
-              <TouchableOpacity style={styles.addSizeBtn} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); addSizeRow(); }}>
-                <Ionicons name="add" size={16} color={theme.colors.primary} />
-                <Text style={styles.addSizeText}>Add Size</Text>
-              </TouchableOpacity>
+              <AppButton variant="ghost" size="sm" icon="add" onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); addSizeRow(); }} style={styles.addSizeBtn}>
+                Add Size
+              </AppButton>
             </View>
 
             <View style={styles.itemTotalRow}>
               <Text style={styles.itemTotalLabel}>Item Total</Text>
-              <Text style={styles.itemTotalValue}>₹{activeItemTotal}</Text>
+              <Text style={styles.itemTotalValue}>{formatCurrency(activeItemTotal)}</Text>
             </View>
 
-            <TouchableOpacity style={styles.addBtn} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); addItemToDraft(); }}>
-              <Text style={styles.addBtnText}>Add to Work</Text>
-            </TouchableOpacity>
-          </View>
+            <AppButton variant="primary" onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); addItemToDraft(); }}>
+              Add to Work
+            </AppButton>
+          </AppCard>
         </View>
 
         {/* Draft Items List */}
@@ -445,19 +538,19 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Added Items ({draftItems.length})</Text>
             {draftItems.map(item => (
-              <View key={item._id} style={styles.draftCard}>
+              <AppCard key={item._id} elevation={1} padding="md" style={styles.draftCard}>
                 <View style={{flex: 1}}>
                   <Text style={styles.draftCat}>{item.serviceCategory}</Text>
                   <Text style={styles.draftConfig}>{Object.values(item.configuration).join(' • ')}</Text>
                   <Text style={styles.draftSizes}>{item.sizeEntries.length} sizes</Text>
                 </View>
                 <View style={{alignItems: 'flex-end'}}>
-                  <Text style={styles.draftPrice}>₹{item.effectiveTotalPrice}</Text>
+                  <Text style={styles.draftPrice}>{formatCurrency(item.effectiveTotalPrice)}</Text>
                   <TouchableOpacity onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  removeDraftItem(item._id) }} style={{marginTop: 8}}>
                     <Ionicons name="trash-outline" size={20} color={theme.colors.error} />
                   </TouchableOpacity>
                 </View>
-              </View>
+              </AppCard>
             ))}
           </View>
         )}
@@ -465,84 +558,84 @@ export default function WorkBuilderScreen({ route, navigation }: any) {
         {/* Section 3: Financials */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Summary & Payment</Text>
-          <View style={styles.financeCard}>
+          <AppCard elevation={2} padding="lg">
             
             <View style={styles.finRow}>
               <Text style={styles.finLabel}>Calculated Total</Text>
-              <Text style={styles.finValue}>₹{calculatedTotal}</Text>
+              <Text style={styles.finValue}>{formatCurrency(calculatedTotal)}</Text>
             </View>
             
-            <View style={styles.finInputRow}>
-              <Text style={styles.finLabel}>Manual Override</Text>
-              <TextInput style={styles.finInput} keyboardType="numeric" value={manualTotal} onChangeText={setManualTotal} placeholder="Optional" />
+            <View style={styles.finRowCol}>
+              <Text style={styles.finLabel}>Agreed Total (Override)</Text>
+              <AppTextInput style={{ marginTop: 8 }} keyboardType="numeric" value={manualTotal} onChangeText={setManualTotal} placeholder="Leave empty to use calculated total" />
             </View>
 
-            <View style={styles.finInputRow}>
+            <View style={styles.finRowCol}>
               <Text style={styles.finLabel}>Discount</Text>
-              <View style={{flexDirection: 'row', alignItems: 'center'}}>
-                <View style={{ width: 100 }}>
+              <View style={{flexDirection: 'row', alignItems: 'center', marginTop: 8}}>
+                <View style={{ flex: 1, marginRight: 8 }}>
                   <SelectField 
-                    label="" 
                     options={[{label: 'Percentage (%)', value: 'percentage'}, {label: 'Fixed (₹)', value: 'fixed'}]} 
                     value={discountType} 
                     onSelect={v => setDiscountType(v as any)}
                     displayFormatter={(label, value) => value === 'percentage' ? '%' : '₹'}
+                    containerStyle={{ marginBottom: 0 }}
                   />
                 </View>
-                <TextInput style={[styles.finInput, {width: 80, marginLeft: 8}]} keyboardType="numeric" value={discountValue} onChangeText={setDiscountValue} />
+                <View style={{ flex: 1, marginLeft: 8 }}>
+                  <AppTextInput containerStyle={{ marginBottom: 0 }} keyboardType="numeric" value={discountValue} onChangeText={setDiscountValue} />
+                </View>
               </View>
             </View>
 
             <View style={styles.finTotalRow}>
               <Text style={styles.finTotalLabel}>Final Amount</Text>
-              <Text style={styles.finTotalValue}>₹{finalAmount}</Text>
+              <Text style={styles.finTotalValue}>{formatCurrency(finalAmount)}</Text>
             </View>
 
             {!workId && (
-              <View style={styles.finInputRow}>
+              <View style={styles.finRowCol}>
                 <Text style={styles.finLabel}>Advance Received</Text>
-                <TextInput style={styles.finInput} keyboardType="numeric" value={advance} onChangeText={setAdvance} />
+                <AppTextInput style={{ marginTop: 8 }} keyboardType="numeric" value={advance} onChangeText={setAdvance} placeholder="0" />
               </View>
             )}
 
-            <View style={styles.finRow}>
+            <View style={[styles.finRow, { marginTop: 8 }]}>
               <Text style={[styles.finLabel, {color: theme.colors.primary, fontWeight: '700'}]}>Remaining Balance</Text>
-              <Text style={[styles.finValue, {color: theme.colors.primary, fontWeight: '800'}]}>₹{remainingBalance}</Text>
+              <Text style={[styles.finValue, {color: theme.colors.primary, fontWeight: '800'}]}>{formatCurrency(remainingBalance)}</Text>
             </View>
 
-          </View>
+          </AppCard>
         </View>
 
         <View style={styles.actions}>
-          <TouchableOpacity 
-            style={[styles.saveDraftBtn, (createWork.isPending || updateWork.isPending) && {opacity: 0.7}]} 
-            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSave('draft') }}
+          <AppButton 
+            variant="outline"
+            style={{ flex: 1 }}
             disabled={createWork.isPending || updateWork.isPending}
+            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSave('draft') }}
           >
-            <Text style={styles.saveDraftText}>{workId ? 'Update Draft' : 'Save Draft'}</Text>
-          </TouchableOpacity>
+            {workId ? 'Update Draft' : 'Save Draft'}
+          </AppButton>
           
-          <TouchableOpacity 
-            style={[styles.saveStartBtn, ((!workId && adv <= 0) || createWork.isPending || updateWork.isPending) && {opacity: 0.5}]} 
-            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSave('in_progress') }}
+          <AppButton
+            variant="primary"
+            style={{ flex: 1 }}
+            loading={createWork.isPending || updateWork.isPending}
             disabled={(!workId && adv <= 0) || createWork.isPending || updateWork.isPending}
+            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);  handleSave('in_progress') }}
           >
-            {createWork.isPending || updateWork.isPending ? (
-              <ActivityIndicator color={theme.colors.surface} />
-            ) : (
-              <Text style={styles.saveStartText}>{workId ? 'Update & Start' : 'Save & Start'}</Text>
-            )}
-          </TouchableOpacity>
+            {workId ? 'Update & Start' : 'Save & Start'}
+          </AppButton>
         </View>
 
-      </ScrollView>
-    </SafeAreaView>
+      </View>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: theme.colors.surface },
-  scrollContent: { backgroundColor: theme.colors.background, padding: theme.spacing.md, paddingBottom: 120 },
+  scrollContent: { paddingVertical: theme.spacing.md, paddingBottom: 120 },
   section: { marginBottom: theme.spacing.xl },
   sectionTitle: { fontSize: 18, fontWeight: '700', color: theme.colors.text, marginBottom: 12 },
   inputGroup: { marginBottom: theme.spacing.md },
@@ -550,69 +643,62 @@ const styles = StyleSheet.create({
   input: { backgroundColor: theme.colors.background, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.borderRadius.md, padding: theme.spacing.md, ...theme.typography.bodyLarge, color: theme.colors.text },
   row: { flexDirection: 'row' },
   
-  builderCard: { backgroundColor: theme.colors.surface, borderRadius: theme.borderRadius.xl, padding: theme.spacing.lg, borderWidth: 1, borderColor: 'rgba(0,0,0,0.02)', ...theme.elevation.level2 },
-  categoryChips: { paddingBottom: 16 },
-  chip: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, backgroundColor: theme.colors.background, borderWidth: 1, borderColor: theme.colors.border, marginRight: 8 },
-  chipActive: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
-  chipText: { fontSize: 14, fontWeight: '600', color: theme.colors.textMuted },
-  chipTextActive: { color: theme.colors.surface },
-  
   configArea: { borderBottomWidth: 1, borderColor: theme.colors.border, paddingBottom: 16, marginBottom: 16 },
-  configLabel: { ...theme.typography.label, color: theme.colors.textMuted, marginBottom: 8 },
-  segmentContainer: { flexDirection: 'row', backgroundColor: theme.colors.background, borderRadius: theme.borderRadius.sm, padding: 4, marginBottom: 12 },
-  segmentBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 6 },
-  segmentBtnActive: { backgroundColor: theme.colors.primary },
-  segmentText: { ...theme.typography.body, fontWeight: '600', color: theme.colors.text },
-  segmentTextActive: { color: theme.colors.surface },
   
   sizesArea: { marginBottom: 16 },
   sizesHeader: { fontSize: 14, fontWeight: '700', color: theme.colors.text, marginBottom: 12 },
-  sizeRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: theme.colors.background },
-  dimInputs: { flex: 2, flexDirection: 'row', alignItems: 'center' },
+  sizeCard: {
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.md,
+    padding: theme.spacing.md,
+    marginBottom: theme.spacing.md,
+    position: 'relative'
+  },
+  removeSizeBtnAbsolute: {
+    position: 'absolute',
+    top: -10,
+    right: -10,
+    backgroundColor: theme.colors.background,
+    borderRadius: 12,
+    zIndex: 10
+  },
+  sizeCardRow: {
+    flexDirection: 'row',
+    marginBottom: 12,
+    alignItems: 'center'
+  },
   dimBox: { flex: 1 },
-  dimLabel: { fontSize: 10, color: theme.colors.textMuted, marginBottom: 4 },
-  dimInput: { backgroundColor: theme.colors.background, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 6, padding: 8, width: 36, textAlign: 'center', marginRight: 4, fontSize: 14 },
-  dimX: { marginHorizontal: 4, color: theme.colors.textMuted },
+  dimLabel: { fontSize: 12, color: theme.colors.textMuted, marginBottom: 6, fontWeight: '500' },
+  dimInput: { marginRight: 4 },
+  dimX: { fontSize: 18, color: theme.colors.textMuted },
   
-  priceQtyCol: { flex: 1.5, alignItems: 'flex-end' },
-  priceLabel: { fontSize: 12, color: theme.colors.textMuted, marginRight: 4 },
-  priceOverrideInput: { backgroundColor: theme.colors.background, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 6, padding: 6, width: 60, textAlign: 'right', fontSize: 14 },
-  qtyStepper: { flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.background, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border },
-  qtyBtn: { paddingHorizontal: 10, paddingVertical: 4 },
-  qtyText: { fontWeight: '700', minWidth: 20, textAlign: 'center' },
-  
-  removeSizeBtn: { padding: 8, marginLeft: 4 },
-  addSizeBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', paddingVertical: 8 },
-  addSizeText: { color: theme.colors.primary, fontWeight: '600', marginLeft: 4 },
+  qtyStepper: { flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.background, borderRadius: theme.borderRadius.md, borderWidth: 1, borderColor: theme.colors.border, flex: 1, justifyContent: 'space-between' },
+  qtyBtn: { paddingHorizontal: 16, paddingVertical: 12 },
+  qtyBtnText: { fontSize: 18, fontWeight: '600', color: theme.colors.text },
+  qtyText: { fontWeight: '700', fontSize: 16, color: theme.colors.text },
+  addSizeBtn: { alignSelf: 'flex-start', marginVertical: 8 },
   
   itemTotalRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.colors.border, marginBottom: 16 },
   itemTotalLabel: { fontSize: 16, fontWeight: '700', color: theme.colors.text },
   itemTotalValue: { fontSize: 20, fontWeight: '800', color: theme.colors.text },
   
-  addBtn: { backgroundColor: theme.colors.primary, padding: 16, borderRadius: 12, alignItems: 'center' },
-  addBtnText: { color: theme.colors.surface, fontWeight: '800', fontSize: 16 },
-  
-  draftCard: { flexDirection: 'row', backgroundColor: theme.colors.surface, padding: 16, borderRadius: theme.borderRadius.lg, marginBottom: 12, borderWidth: 1, borderColor: 'rgba(0,0,0,0.02)', ...theme.elevation.level1 },
+  draftCard: { flexDirection: 'row', marginBottom: 12 },
   draftCat: { fontSize: 16, fontWeight: '700', color: theme.colors.text, marginBottom: 4 },
   draftConfig: { fontSize: 12, color: theme.colors.textMuted, marginBottom: 4 },
   draftSizes: { fontSize: 12, color: theme.colors.textMuted },
   draftPrice: { fontSize: 16, fontWeight: '800', color: theme.colors.text },
   
-  financeCard: { backgroundColor: theme.colors.surface, borderRadius: theme.borderRadius.xl, padding: theme.spacing.lg, borderWidth: 1, borderColor: 'rgba(0,0,0,0.02)', ...theme.elevation.level2 },
   finRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
-  finInputRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
+  finRowCol: { flexDirection: 'column', paddingVertical: 8 },
   finLabel: { fontSize: 14, color: theme.colors.text, fontWeight: '600' },
   finValue: { fontSize: 16, color: theme.colors.text, fontWeight: '600' },
-  finInput: { backgroundColor: theme.colors.background, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, padding: 8, width: 100, textAlign: 'right', fontSize: 14 },
   finTotalRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 16, borderTopWidth: 1, borderBottomWidth: 1, borderColor: theme.colors.border, marginVertical: 8 },
   finTotalLabel: { fontSize: 16, fontWeight: '800', color: theme.colors.text },
   finTotalValue: { fontSize: 22, fontWeight: '800', color: theme.colors.text },
   
   actions: { flexDirection: 'row', gap: 12 },
-  saveDraftBtn: { flex: 1, backgroundColor: theme.colors.background, borderWidth: 2, borderColor: theme.colors.primary, padding: 18, borderRadius: 16, alignItems: 'center' },
-  saveDraftText: { color: theme.colors.primary, fontWeight: '800', fontSize: 16 },
-  saveStartBtn: { flex: 1, backgroundColor: theme.colors.primary, padding: 18, borderRadius: 16, alignItems: 'center' },
-  saveStartText: { color: theme.colors.surface, fontWeight: '800', fontSize: 16 },
   
   helperText: { fontSize: 12, color: theme.colors.textMuted, fontStyle: 'italic', marginTop: 8 }
 });

@@ -16,6 +16,7 @@ import CustomerDetailsScreen from '../screens/CustomerDetailsScreen';
 import WorkListScreen from '../screens/WorkListScreen';
 import WorkBuilderScreen from '../screens/WorkBuilderScreen';
 import WorkDetailsScreen from '../screens/WorkDetailsScreen';
+
 import { theme } from '../theme';
 
 const Tab = createMaterialTopTabNavigator();
@@ -87,6 +88,7 @@ function MainTabs() {
     </Tab.Navigator>
   );
 }
+
 
 export default function AppNavigator() {
   const { token, isLoading } = useContext(AuthContext);

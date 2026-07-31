@@ -11,11 +11,7 @@ import Constants from 'expo-constants';
 
 const expoExtra = Constants.expoConfig?.extra ?? {};
 
-export const API_URL: string =
-  expoExtra.EXPO_PUBLIC_API_URL
-  ?? Constants.expoConfig?.hostUri?.split(':').shift()
-    ? `http://${Constants.expoConfig!.hostUri!.split(':').shift()}:3001`
-    : 'http://localhost:3001';
+export const API_URL: string ='https://api-ur79.onrender.com';
 
 export default {
   API_URL,

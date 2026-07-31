@@ -1,19 +1,17 @@
 import React, { useState, useContext } from 'react';
-import { 
-  View, 
-  Text, 
-  TextInput, 
-  TouchableOpacity, 
-  StyleSheet, 
-  KeyboardAvoidingView, 
+import {
+  View,
+  Text,
+  StyleSheet,
+  KeyboardAvoidingView,
   Platform,
   Image,
-  ActivityIndicator
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { AuthContext } from '../AuthContext';
 import api from '../api';
 import { theme } from '../theme';
+import { AppButton, AppTextInput } from '../components/ui';
 
 export default function LoginScreen() {
   const [password, setPassword] = useState('');
@@ -34,7 +32,7 @@ export default function LoginScreen() {
 
     try {
       const response = await api.post('/api/gallery/login', { password });
-      
+
       if (response.data.token) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         await login(response.data.token);
@@ -56,9 +54,9 @@ export default function LoginScreen() {
     >
       <View style={styles.content}>
         <View style={styles.header}>
-          <Image 
-            source={require('../../assets/logo.png')} 
-            style={styles.logo} 
+          <Image
+            source={require('../../assets/logo.png')}
+            style={styles.logo}
             resizeMode="contain"
           />
           <Text style={styles.title}>Admin Access</Text>
@@ -66,10 +64,9 @@ export default function LoginScreen() {
         </View>
 
         <View style={styles.form}>
-          <TextInput
-            style={styles.input}
+          <AppTextInput
+            label=""
             placeholder="Password"
-            placeholderTextColor={theme.colors.textMuted}
             secureTextEntry
             value={password}
             onChangeText={(text) => {
@@ -77,21 +74,18 @@ export default function LoginScreen() {
               setError('');
             }}
             onSubmitEditing={handleLogin}
+            error={error}
           />
-          
-          {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-          <TouchableOpacity 
-            style={styles.button} 
+          <AppButton
+            variant="primary"
+            size="md"
+            loading={loading}
             onPress={handleLogin}
-            disabled={loading}
+            style={styles.loginBtn}
           >
-            {loading ? (
-              <ActivityIndicator color={theme.colors.surface} />
-            ) : (
-              <Text style={styles.buttonText}>Login</Text>
-            )}
-          </TouchableOpacity>
+            Login
+          </AppButton>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -132,42 +126,11 @@ const styles = StyleSheet.create({
   form: {
     width: '100%',
   },
-  input: {
-    backgroundColor: theme.colors.surface,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    padding: theme.spacing.md,
-    fontSize: 16,
-    color: theme.colors.text,
-    marginBottom: theme.spacing.sm,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  errorText: {
-    color: theme.colors.error,
-    fontSize: 14,
-    marginBottom: theme.spacing.md,
-    marginLeft: theme.spacing.sm,
-  },
-  button: {
-    backgroundColor: theme.colors.primary,
-    padding: theme.spacing.md,
-    borderRadius: theme.borderRadius.md,
-    alignItems: 'center',
-    marginTop: theme.spacing.sm,
+  loginBtn: {
     shadowColor: theme.colors.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
     shadowRadius: 8,
     elevation: 4,
-  },
-  buttonText: {
-    color: theme.colors.surface,
-    fontSize: 16,
-    fontWeight: '600',
   },
 });

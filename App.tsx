@@ -6,6 +6,7 @@ import { AuthProvider } from './src/AuthContext';
 import { QueryProvider } from './src/QueryProvider';
 import AppNavigator from './src/navigation/AppNavigator';
 import InitialLoader from './src/components/InitialLoader';
+import AppDialog from './src/components/ui/AppDialog';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -22,6 +23,7 @@ export default function App() {
           {!isLoaderFinished && (
             <InitialLoader onAnimationComplete={() => setIsLoaderFinished(true)} />
           )}
+          <AppDialog />
           <StatusBar style="dark" />
         </QueryProvider>
       </AuthProvider>

@@ -95,26 +95,6 @@ export interface DashboardStats {
   upcomingDeadlinesList?: any[];
 }
 
-export const SERVICE_CATEGORIES: ServiceCategory[] = ['Windows', 'Doors', 'Profiles', 'Partitions', 'Custom', 'Tuffan', 'Fix'];
-
-export const WORK_STATUS_LABELS: Record<WorkStatus, string> = {
-  draft: 'Draft',
-  quotation_sent: 'Quotation Sent',
-  waiting_advance: 'Waiting for Advance',
-  in_progress: 'In Progress',
-  completed: 'Completed',
-  invoiced: 'Invoiced',
-  archived: 'Archived',
-  cancelled: 'Cancelled',
-};
-
-export const WORK_STATUS_COLORS: Record<WorkStatus, string> = {
-  draft: '#94A3B8',
-  quotation_sent: '#F59E0B',
-  waiting_advance: '#F97316',
-  in_progress: '#3B82F6',
-  completed: '#10B981',
-  invoiced: '#8B5CF6',
-  archived: '#6B7280',
-  cancelled: '#EF4444',
-};
+// Constants (SERVICE_CATEGORIES, WORK_STATUS_LABELS, WORK_STATUS_COLORS)
+// have been moved to src/constants/ for centralised management.
+// Import them from '../constants' instead.

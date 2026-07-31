@@ -33,7 +33,14 @@
     },
     "plugins": [
       "expo-secure-store",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow Raj Aluminiums to use your location to record project GPS coordinates.",
+          "locationWhenInUsePermission": "Allow Raj Aluminiums to use your location to record project GPS coordinates."
+        }
+      ]
     ],
     "extra": {
       "eas": {

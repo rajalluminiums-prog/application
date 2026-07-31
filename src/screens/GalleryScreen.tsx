@@ -1,29 +1,32 @@
-import React, { useContext, useEffect, useState, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, FlatList, Image, Switch, TouchableOpacity, ActivityIndicator, RefreshControl, Alert, Modal, TextInput, ScrollView, Platform, SafeAreaView } from 'react-native';
+import React, { useContext, useState, useMemo } from 'react';
+import { View, Text, StyleSheet, FlatList, Image, Switch, TouchableOpacity, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import { AuthContext } from '../AuthContext';
+import { LinearGradient } from 'expo-linear-gradient';
 import { theme } from '../theme';
-import Header from '../components/Header';
-import api from '../api';
+import { SERVICE_CATEGORIES } from '../constants';
+import BottomSheet from '../components/ui/BottomSheet';
+import { AppButton, AppTextInput, AppCard, AppBadge, AppFAB, AppSearchBar, AppFilterChips, AppEmptyState, WorkSelectionModal } from '../components/ui';
+import ScreenContainer from '../components/layout/ScreenContainer';
+import FormModal from '../components/layout/FormModal';
+import GallerySkeleton from '../components/ui/GallerySkeleton';
+import { useGallery, useUpdateGalleryVisibility, useDeleteGalleryItem, useUpdateGalleryItem, useAnalyzeImage, useUploadGalleryItem, GalleryItem } from '../hooks/useGallery';
+import Dialog from '../services/DialogService';
 
-interface GalleryItem {
-  _id: string;
-  imageUrl: string;
-  category: string;
-  title?: string;
-  altText?: string;
-  isVisible: boolean;
-}
-
-const CATEGORIES = ['All', 'Windows', 'Doors', 'Partitions', 'Sliders', 'Profiles', 'Custom'];
+const CATEGORIES = ['All', ...SERVICE_CATEGORIES];
 
 export default function GalleryScreen() {
-  const { token, logout } = useContext(AuthContext);
-  const [items, setItems] = useState<GalleryItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const { logout } = useContext(AuthContext);
+  
+  const { data: items = [], isLoading: loading, refetch, isFetching: refreshing } = useGallery();
+  const updateVisibilityMutation = useUpdateGalleryVisibility();
+  const deleteMutation = useDeleteGalleryItem();
+  const updateMutation = useUpdateGalleryItem();
+  const analyzeMutation = useAnalyzeImage();
+  const uploadMutation = useUploadGalleryItem();
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
@@ -31,7 +34,7 @@ export default function GalleryScreen() {
 
   // Edit State
   const [editingItem, setEditingItem] = useState<GalleryItem | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [isEditCategorySelectorVisible, setEditCategorySelectorVisible] = useState(false);
   const [editData, setEditData] = useState({
     title: '',
     category: '',
@@ -42,8 +45,8 @@ export default function GalleryScreen() {
 
   // Upload Modal State
   const [isUploadModalVisible, setUploadModalVisible] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [analyzing, setAnalyzing] = useState(false);
+  const [isUploadCategorySelectorVisible, setUploadCategorySelectorVisible] = useState(false);
+  const [isImagePickerOptionsVisible, setImagePickerOptionsVisible] = useState(false);
   const [selectedImage, setSelectedImage] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [formData, setFormData] = useState({
     title: '',
@@ -52,69 +55,44 @@ export default function GalleryScreen() {
     dims: '',
     altText: '',
   });
-
-  const fetchGallery = useCallback(async () => {
-    try {
-      const response = await api.get('/api/gallery', {
-        params: { admin: 'true' },
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (response.data && response.data.data) {
-        setItems(response.data.data);
-      } else {
-        setItems([]);
-      }
-    } catch (error) {
-      console.error('Failed to fetch gallery', error);
-      Alert.alert('Error', 'Could not load gallery items');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    fetchGallery();
-  }, [fetchGallery]);
+  const [saveLocation, setSaveLocation] = useState(false);
+  const [locationData, setLocationData] = useState<{lat: number, lng: number, accuracy: number} | null>(null);
+  const [isGettingLocation, setIsGettingLocation] = useState(false);
+  const [linkToWork, setLinkToWork] = useState(false);
+  const [isWorkSelectionModalVisible, setWorkSelectionModalVisible] = useState(false);
+  const [linkedData, setLinkedData] = useState<{workId: string, serviceItemId: string} | null>(null);
 
   const onRefresh = () => {
-    setRefreshing(true);
-    fetchGallery();
+    refetch();
   };
 
-  const toggleVisibility = async (id: string, currentStatus: boolean) => {
+  const toggleVisibility = (id: string, currentStatus: boolean) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setItems(items.map(item => item._id === id ? { ...item, isVisible: !currentStatus } : item));
-    
-    try {
-      await api.put(`/api/gallery/${id}`, 
-        { isVisible: !currentStatus },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-    } catch (error) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      setItems(items.map(item => item._id === id ? { ...item, isVisible: currentStatus } : item));
-      Alert.alert('Error', 'Failed to update visibility');
-    }
+    updateVisibilityMutation.mutate(
+      { id, isVisible: !currentStatus },
+      {
+        onError: () => {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+          Dialog.alert('Error', 'Failed to update visibility');
+        }
+      }
+    );
   };
 
   const deleteItem = (id: string) => {
-    Alert.alert('Delete Image', 'Are you sure you want to delete this image?', [
+    Dialog.alert('Delete Image', 'Are you sure you want to delete this image?', [
       { text: 'Cancel', style: 'cancel' },
       { 
         text: 'Delete', 
         style: 'destructive',
-        onPress: async () => {
+        onPress: () => {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          try {
-            await api.delete(`/api/gallery/${id}`, {
-              headers: { Authorization: `Bearer ${token}` }
-            });
-            setItems(items.filter(item => item._id !== id));
-          } catch (error) {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-            Alert.alert('Error', 'Failed to delete image');
-          }
+          deleteMutation.mutate(id, {
+            onError: () => {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+              Dialog.alert('Error', 'Failed to delete image');
+            }
+          });
         }
       }
     ]);
@@ -132,30 +110,21 @@ export default function GalleryScreen() {
     });
   };
 
-  const saveEdit = async () => {
+  const saveEdit = () => {
     if (!editingItem) return;
     
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setSaving(true);
 
-    try {
-      const response = await api.put(`/api/gallery/${editingItem._id}`, editData, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      
-      if (response.data?.success) {
-        setItems(items.map(i => i._id === editingItem._id ? { ...i, ...editData } : i));
+    updateMutation.mutate({ id: editingItem._id, data: editData }, {
+      onSuccess: () => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setEditingItem(null);
-      } else {
-        throw new Error('Update failed');
+      },
+      onError: () => {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Dialog.alert('Error', 'Failed to update project details');
       }
-    } catch (error) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('Error', 'Failed to update project details');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const pickImage = async () => {
@@ -167,35 +136,41 @@ export default function GalleryScreen() {
 
     if (!result.canceled) {
       setSelectedImage(result.assets[0]);
+      setImagePickerOptionsVisible(false);
     }
   };
 
-  const analyzeImage = async () => {
+  const takePhoto = async () => {
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status !== 'granted') {
+      Dialog.alert('Permission Denied', 'Camera permission is required to take photos.');
+      return;
+    }
+
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      quality: 0.8,
+    });
+
+    if (!result.canceled) {
+      setSelectedImage(result.assets[0]);
+      setImagePickerOptionsVisible(false);
+    }
+  };
+
+  const showImagePickerOptions = () => {
+    setImagePickerOptionsVisible(true);
+  };
+
+  const analyzeImage = () => {
     if (!selectedImage) return;
     
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setAnalyzing(true);
     
-    try {
-      const form = new FormData();
-      const uriParts = selectedImage.uri.split('.');
-      const fileType = uriParts[uriParts.length - 1];
-
-      form.append('file', {
-        uri: Platform.OS === 'ios' ? selectedImage.uri.replace('file://', '') : selectedImage.uri,
-        name: `upload.${fileType}`,
-        type: `image/${fileType}`,
-      } as any);
-
-      const response = await api.post('/api/gallery/analyze-image', form, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-          Authorization: `Bearer ${token}`
-        },
-      });
-
-      if (response.data?.success && response.data?.data) {
-        const { title, category, type, dims, altText } = response.data.data;
+    analyzeMutation.mutate(selectedImage.uri, {
+      onSuccess: (data) => {
+        const { title, category, type, dims, altText } = data;
         setFormData({
           title: title || formData.title,
           category: category || formData.category,
@@ -204,75 +179,106 @@ export default function GalleryScreen() {
           altText: altText || formData.altText,
         });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      } else {
-        throw new Error('Analysis failed');
+      },
+      onError: (error) => {
+        console.error(error);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Dialog.alert('AI Error', 'Could not analyze the image.');
       }
-    } catch (error: any) {
-      console.error(error);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('AI Error', 'Could not analyze the image.');
-    } finally {
-      setAnalyzing(false);
+    });
+  };
+
+  const handleLocationToggle = async (value: boolean) => {
+    setSaveLocation(value);
+    if (value) {
+      setIsGettingLocation(true);
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') {
+          Dialog.alert('Permission Denied', 'Location permission is required to save project coordinates.');
+          setSaveLocation(false);
+          setIsGettingLocation(false);
+          return;
+        }
+
+        const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        setLocationData({
+          lat: location.coords.latitude,
+          lng: location.coords.longitude,
+          accuracy: location.coords.accuracy || 0,
+        });
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } catch (error) {
+        Dialog.alert('Location Error', 'Failed to get current location. Please ensure GPS is enabled.');
+        setSaveLocation(false);
+        setLocationData(null);
+      } finally {
+        setIsGettingLocation(false);
+      }
+    } else {
+      setLocationData(null);
     }
   };
 
-  const handleUpload = async () => {
+  const handleLinkToggle = (value: boolean) => {
+    if (value) {
+      setWorkSelectionModalVisible(true);
+    } else {
+      setLinkToWork(false);
+      setLinkedData(null);
+    }
+  };
+
+  const handleWorkSelect = (workId: string, serviceItemId: string) => {
+    setLinkedData({ workId, serviceItemId });
+    setLinkToWork(true);
+    setWorkSelectionModalVisible(false);
+  };
+
+  const handleUpload = () => {
     if (!selectedImage || !formData.title || !formData.type || !formData.dims || !formData.altText) {
-      Alert.alert('Missing Fields', 'Please fill in all fields and select an image.');
+      Dialog.alert('Missing Fields', 'Please fill in all fields and select an image.');
+      return;
+    }
+
+    if (saveLocation && isGettingLocation) {
+      Dialog.alert('Wait', 'Still acquiring location data. Please wait a moment.');
       return;
     }
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setUploading(true);
 
-    try {
-      let calcGridSpan = 'standard';
-      const w = selectedImage.width || 1;
-      const h = selectedImage.height || 1;
-      if (w > 1200 && h > 1200) calcGridSpan = 'large';
-      else if (w / h > 1.25) calcGridSpan = 'wide';
-      else if (h / w > 1.25) calcGridSpan = 'tall';
-
-      const form = new FormData();
-      form.append('title', formData.title);
-      form.append('category', formData.category);
-      form.append('type', formData.type);
-      form.append('dims', formData.dims);
-      form.append('altText', formData.altText);
-      form.append('gridSpan', calcGridSpan);
-      
-      const uriParts = selectedImage.uri.split('.');
-      const fileType = uriParts[uriParts.length - 1];
-
-      form.append('file', {
-        uri: Platform.OS === 'ios' ? selectedImage.uri.replace('file://', '') : selectedImage.uri,
-        name: `upload.${fileType}`,
-        type: `image/${fileType}`,
-      } as any);
-
-      const response = await api.post('/api/gallery/upload', form, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-          Authorization: `Bearer ${token}`
-        },
-      });
-
-      if (response.data?.success) {
-        setItems([response.data.data, ...items]);
+    uploadMutation.mutate({
+      uri: selectedImage.uri,
+      title: formData.title,
+      category: formData.category,
+      type: formData.type,
+      dims: formData.dims,
+      altText: formData.altText,
+      width: selectedImage.width || 1,
+      height: selectedImage.height || 1,
+      lat: locationData?.lat,
+      lng: locationData?.lng,
+      accuracy: locationData?.accuracy,
+      linkedWorkId: linkedData?.workId,
+      linkedServiceItemId: linkedData?.serviceItemId,
+    }, {
+      onSuccess: () => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setUploadModalVisible(false);
         setSelectedImage(null);
         setFormData({ title: '', category: 'Windows', type: '', dims: '', altText: '' });
-      } else {
-        throw new Error('Upload failed');
+        setSaveLocation(false);
+        setLocationData(null);
+        setLinkToWork(false);
+        setLinkedData(null);
+      },
+      onError: (error) => {
+        console.error(error);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        Dialog.alert('Upload Error', 'Could not upload the image.');
       }
-    } catch (error: any) {
-      console.error(error);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('Upload Error', 'Could not upload the image.');
-    } finally {
-      setUploading(false);
-    }
+    });
   };
 
   const filteredItems = useMemo(() => {
@@ -289,16 +295,19 @@ export default function GalleryScreen() {
   }, [items, activeCategory, searchQuery]);
 
   const renderItem = ({ item }: { item: GalleryItem }) => (
-    <View style={[styles.card, !item.isVisible && styles.cardHidden]}>
+    <AppCard padding="none" style={[styles.card, !item.isVisible && styles.cardHidden]}>
       <Image source={{ uri: item.imageUrl }} style={styles.image} resizeMode="cover" />
       
       {/* Premium Overlay for details */}
-      <View style={styles.cardOverlay}>
+      <LinearGradient 
+        colors={['transparent', 'rgba(0,0,0,0.85)']} 
+        style={styles.cardOverlay}
+      >
         <View style={styles.infoRow}>
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, paddingRight: 8 }}>
             <Text style={styles.cardTitle} numberOfLines={1}>{item.title || item.altText || 'Untitled Project'}</Text>
-            <View style={styles.categoryBadge}>
-              <Text style={styles.categoryBadgeText}>{item.category || 'Uncategorized'}</Text>
+            <View style={{ alignSelf: 'flex-start' }}>
+              <AppBadge label={item.category || 'Uncategorized'} variant="category" />
             </View>
           </View>
           
@@ -321,63 +330,42 @@ export default function GalleryScreen() {
             </View>
           </View>
         </View>
-      </View>
-    </View>
+      </LinearGradient>
+    </AppCard>
   );
 
   return (
-    <SafeAreaView style={styles.container}>
-      <Header 
-        title="Gallery Admin" 
-        showLogo={true}
-        rightAction={
-          <TouchableOpacity onPress={logout} style={styles.logoutBtn}>
-            <Ionicons name="person-circle-outline" size={32} color={theme.colors.textMuted} />
-          </TouchableOpacity>
-        }
-      />
+    <ScreenContainer 
+      title="Gallery Admin" 
+      showLogo={true}
+      rightAction={
+        <TouchableOpacity onPress={logout} style={styles.logoutBtn}>
+          <Ionicons name="person-circle-outline" size={32} color={theme.colors.textMuted} />
+        </TouchableOpacity>
+      }
+      scrollable={false}
+    >
       <View style={styles.searchAndFiltersContainer}>
-
-        {/* Search Bar */}
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={20} color={theme.colors.textMuted} style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search projects..."
-            placeholderTextColor={theme.colors.textMuted}
+        <View style={styles.searchWrapper}>
+          <AppSearchBar
             value={searchQuery}
             onChangeText={setSearchQuery}
+            placeholder="Search projects..."
           />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearSearchBtn}>
-              <Ionicons name="close-circle" size={20} color={theme.colors.textMuted} />
-            </TouchableOpacity>
-          )}
         </View>
-
-        {/* Filter Chips */}
-        <View style={styles.filtersWrapper}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filtersContainer}>
-            {CATEGORIES.map(category => (
-              <TouchableOpacity
-                key={category}
-                style={[styles.filterChip, activeCategory === category && styles.filterChipActive]}
-                onPress={() => {
-                  Haptics.selectionAsync();
-                  setActiveCategory(category);
-                }}
-              >
-                <Text style={[styles.filterText, activeCategory === category && styles.filterTextActive]}>
-                  {category}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-        </View>
+        <AppFilterChips
+          options={CATEGORIES}
+          selected={activeCategory}
+          onSelect={(cat) => {
+            Haptics.selectionAsync();
+            setActiveCategory(cat);
+          }}
+          horizontal
+        />
       </View>
       
       {loading ? (
-        <ActivityIndicator size="large" color={theme.colors.primary} style={{ marginTop: 40 }} />
+        <GallerySkeleton />
       ) : (
         <FlatList
           data={filteredItems}
@@ -385,227 +373,273 @@ export default function GalleryScreen() {
           renderItem={renderItem}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
           ListEmptyComponent={
-            <View style={styles.empty}>
-              <Ionicons name="images-outline" size={64} color={theme.colors.border} />
-              <Text style={styles.emptyText}>No projects found</Text>
-            </View>
+            <AppEmptyState
+              icon="images-outline"
+              message="No projects found"
+            />
           }
         />
       )}
 
       {/* Floating Action Button */}
-      <TouchableOpacity 
-        style={styles.fab} 
+      <AppFAB 
+        icon="add" 
         onPress={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
           setUploadModalVisible(true);
         }}
-      >
-        <Ionicons name="add" size={30} color={theme.colors.surface} />
-      </TouchableOpacity>
+      />
 
       {/* Upload Modal */}
-      <Modal visible={isUploadModalVisible} animationType="slide" transparent={true}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>New Project</Text>
-              <TouchableOpacity onPress={() => setUploadModalVisible(false)}>
-                <Ionicons name="close" size={28} color={theme.colors.text} />
-              </TouchableOpacity>
+      <FormModal
+        visible={isUploadModalVisible}
+        onClose={() => setUploadModalVisible(false)}
+        title="New Project"
+        onSave={handleUpload}
+        saveLabel="Upload Project"
+        saving={uploadMutation.isPending}
+      >
+        <TouchableOpacity style={styles.imagePickerBtn} onPress={showImagePickerOptions}>
+          {selectedImage ? (
+            <Image source={{ uri: selectedImage.uri }} style={styles.imagePreview} />
+          ) : (
+            <View style={styles.imagePlaceholder}>
+              <Ionicons name="cloud-upload-outline" size={40} color={theme.colors.primary} />
+              <Text style={styles.imagePlaceholderText}>Tap to select image</Text>
             </View>
+          )}
+        </TouchableOpacity>
 
-            <ScrollView contentContainerStyle={styles.modalScroll} showsVerticalScrollIndicator={false}>
-              <TouchableOpacity style={styles.imagePickerBtn} onPress={pickImage}>
-                {selectedImage ? (
-                  <Image source={{ uri: selectedImage.uri }} style={styles.imagePreview} />
-                ) : (
-                  <View style={styles.imagePlaceholder}>
-                    <Ionicons name="cloud-upload-outline" size={40} color={theme.colors.primary} />
-                    <Text style={styles.imagePlaceholderText}>Tap to select image</Text>
-                  </View>
-                )}
-              </TouchableOpacity>
+        {selectedImage && (
+          <AppButton 
+            onPress={analyzeImage}
+            disabled={analyzeMutation.isPending}
+            loading={analyzeMutation.isPending}
+            style={styles.analyzeBtn}
+            variant="primary"
+          >
+            ✨ Analyze with AI
+          </AppButton>
+        )}
 
-              {selectedImage && (
-                <TouchableOpacity 
-                   style={styles.analyzeBtn} 
-                   onPress={analyzeImage}
-                   disabled={analyzing}
-                >
-                   {analyzing ? <ActivityIndicator color="#FFF" /> : <Text style={styles.analyzeBtnText}>✨ Analyze with AI</Text>}
-                </TouchableOpacity>
-              )}
+        <AppTextInput label="Title" value={formData.title} onChangeText={t => setFormData({...formData, title: t})} placeholder="e.g. Modern Balcony" />
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Title</Text>
-                <TextInput style={styles.input} value={formData.title} onChangeText={t => setFormData({...formData, title: t})} placeholder="e.g. Modern Balcony" />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Category</Text>
-                <TextInput style={styles.input} value={formData.category} onChangeText={t => setFormData({...formData, category: t})} placeholder="Windows, Doors, Partitions..." />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Type</Text>
-                <TextInput style={styles.input} value={formData.type} onChangeText={t => setFormData({...formData, type: t})} placeholder="e.g. 3-Track Slider" />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Dimensions/Feature</Text>
-                <TextInput style={styles.input} value={formData.dims} onChangeText={t => setFormData({...formData, dims: t})} placeholder="e.g. Aluminium Frame" />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Alt Text (SEO)</Text>
-                <TextInput style={styles.input} value={formData.altText} onChangeText={t => setFormData({...formData, altText: t})} placeholder="Description for screen readers" />
-              </View>
-
-              <TouchableOpacity style={styles.saveBtn} onPress={handleUpload} disabled={uploading}>
-                {uploading ? <ActivityIndicator color={theme.colors.surface} /> : <Text style={styles.saveBtnText}>Upload Project</Text>}
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
+        <View style={styles.inputGroup}>
+          <Text style={styles.label}>Category</Text>
+          <TouchableOpacity 
+            style={[styles.input, { justifyContent: 'center' }]} 
+            onPress={() => setUploadCategorySelectorVisible(true)}
+          >
+            <Text style={{ color: formData.category ? theme.colors.text : theme.colors.textMuted }}>
+              {formData.category || "Select a Category"}
+            </Text>
+          </TouchableOpacity>
         </View>
-      </Modal>
+
+        <AppTextInput label="Type" value={formData.type} onChangeText={t => setFormData({...formData, type: t})} placeholder="e.g. 3-Track Slider" />
+        <AppTextInput label="Dimensions/Feature" value={formData.dims} onChangeText={t => setFormData({...formData, dims: t})} placeholder="e.g. Aluminium Frame" />
+        <AppTextInput label="Alt Text (SEO)" value={formData.altText} onChangeText={t => setFormData({...formData, altText: t})} placeholder="Description for screen readers" />
+
+        <View style={styles.toggleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toggleTitle}>Save Project Location</Text>
+            <Text style={styles.toggleSubtitle}>Record exact GPS coordinates for this project</Text>
+          </View>
+          <Switch
+            value={saveLocation}
+            onValueChange={handleLocationToggle}
+            trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
+            disabled={isGettingLocation}
+          />
+        </View>
+
+        <View style={styles.toggleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.toggleTitle}>Link to CRM Work</Text>
+            <Text style={styles.toggleSubtitle}>Attach this image to an existing work's service item</Text>
+          </View>
+          <Switch
+            value={linkToWork || !!linkedData}
+            onValueChange={handleLinkToggle}
+            trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
+          />
+        </View>
+        {linkedData && (
+          <View style={[styles.linkedInfo, { justifyContent: 'space-between' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <Ionicons name="link" size={16} color={theme.colors.primary} />
+              <Text style={styles.linkedInfoText}>Linked to Work ID: ...{linkedData.workId.slice(-4)}</Text>
+            </View>
+            <TouchableOpacity onPress={() => { setLinkedData(null); setLinkToWork(false); }} style={{ padding: 4 }}>
+              <Ionicons name="trash-outline" size={20} color={theme.colors.error} />
+            </TouchableOpacity>
+          </View>
+        )}
+      </FormModal>
+
+      <WorkSelectionModal
+        visible={isWorkSelectionModalVisible}
+        onClose={() => {
+          setWorkSelectionModalVisible(false);
+          if (!linkedData) setLinkToWork(false);
+        }}
+        onSelect={handleWorkSelect}
+      />
 
       {/* Edit Modal */}
-      <Modal visible={!!editingItem} animationType="slide" transparent={true}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Edit Project</Text>
-              <TouchableOpacity onPress={() => setEditingItem(null)}>
-                <Ionicons name="close" size={28} color={theme.colors.text} />
-              </TouchableOpacity>
-            </View>
+      <FormModal
+        visible={!!editingItem}
+        onClose={() => setEditingItem(null)}
+        title="Edit Project"
+        onSave={saveEdit}
+        saveLabel="Save Changes"
+        saving={updateMutation.isPending}
+      >
+        <AppTextInput label="Title" value={editData.title} onChangeText={t => setEditData({...editData, title: t})} />
 
-            <ScrollView contentContainerStyle={styles.modalScroll} showsVerticalScrollIndicator={false}>
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Title</Text>
-                <TextInput style={styles.input} value={editData.title} onChangeText={t => setEditData({...editData, title: t})} />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Category</Text>
-                <TextInput style={styles.input} value={editData.category} onChangeText={t => setEditData({...editData, category: t})} />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Type</Text>
-                <TextInput style={styles.input} value={editData.type} onChangeText={t => setEditData({...editData, type: t})} />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Dimensions/Feature</Text>
-                <TextInput style={styles.input} value={editData.dims} onChangeText={t => setEditData({...editData, dims: t})} />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.label}>Alt Text (SEO)</Text>
-                <TextInput style={styles.input} value={editData.altText} onChangeText={t => setEditData({...editData, altText: t})} />
-              </View>
-
-              <TouchableOpacity style={styles.saveBtn} onPress={saveEdit} disabled={saving}>
-                {saving ? <ActivityIndicator color={theme.colors.surface} /> : <Text style={styles.saveBtnText}>Save Changes</Text>}
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
+        <View style={styles.inputGroup}>
+          <Text style={styles.label}>Category</Text>
+          <TouchableOpacity 
+            style={[styles.input, { justifyContent: 'center' }]} 
+            onPress={() => setEditCategorySelectorVisible(true)}
+          >
+            <Text style={{ color: editData.category ? theme.colors.text : theme.colors.textMuted }}>
+              {editData.category || "Select a Category"}
+            </Text>
+          </TouchableOpacity>
         </View>
-      </Modal>
-    </SafeAreaView>
+
+        <AppTextInput label="Type" value={editData.type} onChangeText={t => setEditData({...editData, type: t})} />
+        <AppTextInput label="Dimensions/Feature" value={editData.dims} onChangeText={t => setEditData({...editData, dims: t})} />
+        <AppTextInput label="Alt Text (SEO)" value={editData.altText} onChangeText={t => setEditData({...editData, altText: t})} />
+      </FormModal>
+
+      {/* Upload Category Bottom Sheet */}
+      <BottomSheet 
+        visible={isUploadCategorySelectorVisible} 
+        onClose={() => setUploadCategorySelectorVisible(false)}
+        title="Select Category"
+      >
+        {SERVICE_CATEGORIES.map(category => (
+          <TouchableOpacity 
+            key={category} 
+            style={[
+              styles.bottomSheetItem, 
+              formData.category === category && styles.bottomSheetItemActive
+            ]}
+            onPress={() => {
+              setFormData({ ...formData, category });
+              setUploadCategorySelectorVisible(false);
+            }}
+          >
+            <Text style={[
+              styles.bottomSheetItemText, 
+              formData.category === category && styles.bottomSheetItemTextActive
+            ]}>{category}</Text>
+            {formData.category === category && (
+              <Ionicons name="checkmark-circle" size={24} color={theme.colors.primary} />
+            )}
+          </TouchableOpacity>
+        ))}
+      </BottomSheet>
+
+      {/* Edit Category Bottom Sheet */}
+      <BottomSheet 
+        visible={isEditCategorySelectorVisible} 
+        onClose={() => setEditCategorySelectorVisible(false)}
+        title="Select Category"
+      >
+        {SERVICE_CATEGORIES.map(category => (
+          <TouchableOpacity 
+            key={category} 
+            style={[
+              styles.bottomSheetItem, 
+              editData.category === category && styles.bottomSheetItemActive
+            ]}
+            onPress={() => {
+              setEditData({ ...editData, category });
+              setEditCategorySelectorVisible(false);
+            }}
+          >
+            <Text style={[
+              styles.bottomSheetItemText, 
+              editData.category === category && styles.bottomSheetItemTextActive
+            ]}>{category}</Text>
+            {editData.category === category && (
+              <Ionicons name="checkmark-circle" size={24} color={theme.colors.primary} />
+            )}
+          </TouchableOpacity>
+        ))}
+      </BottomSheet>
+
+      {/* Image Picker Options Bottom Sheet */}
+      <BottomSheet 
+        visible={isImagePickerOptionsVisible} 
+        onClose={() => setImagePickerOptionsVisible(false)}
+        title="Project Image"
+      >
+        <View style={styles.pickerOptionsContainer}>
+          <TouchableOpacity style={styles.pickerOptionCard} onPress={takePhoto}>
+            <View style={[styles.pickerIconWrapper, { backgroundColor: 'rgba(59, 130, 246, 0.1)' }]}>
+              <Ionicons name="camera" size={32} color="#3b82f6" />
+            </View>
+            <Text style={styles.pickerOptionTitle}>Take Photo</Text>
+            <Text style={styles.pickerOptionDesc}>Use your camera</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.pickerOptionCard} onPress={pickImage}>
+            <View style={[styles.pickerIconWrapper, { backgroundColor: 'rgba(16, 185, 129, 0.1)' }]}>
+              <Ionicons name="images" size={32} color="#10b981" />
+            </View>
+            <Text style={styles.pickerOptionTitle}>Choose from Gallery</Text>
+            <Text style={styles.pickerOptionDesc}>Select an existing image</Text>
+          </TouchableOpacity>
+        </View>
+      </BottomSheet>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: theme.colors.background,
-  },
   searchAndFiltersContainer: {
     backgroundColor: theme.colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
+    paddingTop: theme.spacing.md,
     paddingBottom: 10,
+  },
+  searchWrapper: {
+    paddingHorizontal: theme.spacing.md,
+    marginBottom: 8,
   },
   logoutBtn: {
     padding: 4,
-  },
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: theme.colors.background,
-    marginHorizontal: theme.spacing.md,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    height: 46,
-    marginBottom: 12,
-  },
-  searchIcon: {
-    marginRight: 8,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 16,
-    color: theme.colors.text,
-    height: '100%',
-  },
-  clearSearchBtn: {
-    padding: 4,
-  },
-  filtersWrapper: {
-    height: 40,
-  },
-  filtersContainer: {
-    paddingHorizontal: theme.spacing.md,
-    gap: 8,
-    alignItems: 'center',
-  },
-  filterChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: theme.colors.background,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  filterChipActive: {
-    backgroundColor: theme.colors.primary,
-    borderColor: theme.colors.primary,
-  },
-  filterText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: theme.colors.textMuted,
-  },
-  filterTextActive: {
-    color: theme.colors.surface,
   },
   list: {
     padding: theme.spacing.md,
     paddingBottom: 20,
   },
   card: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: 20,
     marginBottom: theme.spacing.xl,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.15,
-    shadowRadius: 15,
-    elevation: 6,
     position: 'relative',
+    borderRadius: theme.borderRadius.xl,
+    overflow: 'hidden',
+    borderWidth: 0,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
   },
   cardHidden: {
     opacity: 0.6,
   },
   image: {
     width: '100%',
-    height: 300,
+    height: 320,
     backgroundColor: theme.colors.border,
   },
   cardOverlay: {
@@ -613,9 +647,8 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    padding: theme.spacing.md,
-    paddingTop: 40,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    padding: theme.spacing.lg,
+    paddingTop: 80,
   },
   infoRow: {
     flexDirection: 'row',
@@ -630,19 +663,6 @@ const styles = StyleSheet.create({
     textShadowColor: 'rgba(0, 0, 0, 0.5)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
-  },
-  categoryBadge: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    alignSelf: 'flex-start',
-  },
-  categoryBadgeText: {
-    color: '#FFF',
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
   },
   actions: {
     flexDirection: 'row',
@@ -662,61 +682,6 @@ const styles = StyleSheet.create({
     padding: 8,
     backgroundColor: 'rgba(255, 60, 60, 0.2)',
     borderRadius: 20,
-  },
-  empty: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 80,
-  },
-  emptyText: {
-    marginTop: theme.spacing.md,
-    color: theme.colors.textMuted,
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 30,
-    right: 20,
-    backgroundColor: theme.colors.primary,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: theme.colors.primary,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
-    shadowRadius: 15,
-    elevation: 10,
-  },
-  // Modal styles
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    justifyContent: 'flex-end',
-  },
-  modalContent: {
-    backgroundColor: theme.colors.surface,
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
-    height: '92%',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: theme.spacing.xl,
-    paddingBottom: theme.spacing.md,
-  },
-  modalTitle: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: theme.colors.text,
-  },
-  modalScroll: {
-    padding: theme.spacing.lg,
-    paddingBottom: 80,
   },
   imagePickerBtn: {
     width: '100%',
@@ -745,21 +710,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   analyzeBtn: {
-    backgroundColor: '#1A1C1A',
-    padding: 16,
-    borderRadius: 12,
-    alignItems: 'center',
     marginBottom: theme.spacing.xl,
-    shadowColor: '#1A1C1A',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 6,
-  },
-  analyzeBtnText: {
-    color: '#FFF',
-    fontWeight: '700',
-    fontSize: 16,
   },
   inputGroup: {
     marginBottom: theme.spacing.lg,
@@ -781,21 +732,94 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: theme.colors.text,
   },
-  saveBtn: {
-    backgroundColor: theme.colors.primary,
-    padding: 18,
-    borderRadius: 16,
+  toggleRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginTop: theme.spacing.md,
-    shadowColor: theme.colors.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    elevation: 6,
+    justifyContent: 'space-between',
+    paddingVertical: theme.spacing.lg,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+    marginTop: theme.spacing.sm,
   },
-  saveBtnText: {
-    color: theme.colors.surface,
-    fontWeight: '800',
-    fontSize: 18,
+  toggleTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: theme.colors.text,
+    marginBottom: 4,
+  },
+  toggleSubtitle: {
+    fontSize: 13,
+    color: theme.colors.textMuted,
+  },
+  linkedInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: theme.spacing.md,
+    backgroundColor: theme.colors.surfaceVariant,
+    borderRadius: theme.borderRadius.md,
+    marginTop: -theme.spacing.sm,
+    marginBottom: theme.spacing.lg,
+  },
+  linkedInfoText: {
+    marginLeft: 6,
+    fontSize: 14,
+    color: theme.colors.text,
+    fontWeight: '500',
+  },
+  bottomSheetItem: { 
+    flexDirection: 'row', 
+    alignItems: 'center', 
+    justifyContent: 'space-between', 
+    paddingVertical: 16, 
+    borderBottomWidth: 1, 
+    borderBottomColor: theme.colors.border 
+  },
+  bottomSheetItemActive: { 
+    backgroundColor: theme.colors.surfaceVariant, 
+    marginHorizontal: -theme.spacing.lg, 
+    paddingHorizontal: theme.spacing.lg 
+  },
+  bottomSheetItemText: { 
+    fontSize: 16, 
+    color: theme.colors.text 
+  },
+  bottomSheetItemTextActive: { 
+    fontWeight: '700', 
+    color: theme.colors.primary 
+  },
+  pickerOptionsContainer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingTop: theme.spacing.md,
+    gap: theme.spacing.md,
+  },
+  pickerOptionCard: {
+    flex: 1,
+    backgroundColor: theme.colors.background,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.lg,
+    padding: theme.spacing.lg,
+    alignItems: 'center',
+  },
+  pickerIconWrapper: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: theme.spacing.sm,
+  },
+  pickerOptionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: theme.colors.text,
+    marginBottom: 4,
+    textAlign: 'center',
+  },
+  pickerOptionDesc: {
+    fontSize: 12,
+    color: theme.colors.textMuted,
+    textAlign: 'center',
   }
 });
